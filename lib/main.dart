@@ -14,21 +14,16 @@ class NotificationService {
   static Future<void> init() async {
     tz.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Seoul'));
-
     const AndroidInitializationSettings androidSettings =
         AndroidInitializationSettings('@mipmap/ic_launcher');
-
     const InitializationSettings initSettings =
         InitializationSettings(android: androidSettings);
-
     await _notificationsPlugin.initialize(initSettings);
-
     final androidPlugin =
         _notificationsPlugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
-    if (androidPlugin != null) {
+    if (androidPlugin != null)
       await androidPlugin.requestNotificationsPermission();
-    }
   }
 
   static Future<void> scheduleDailyNotification(
@@ -36,27 +31,17 @@ class NotificationService {
     final now = tz.TZDateTime.now(tz.local);
     var scheduledDate =
         tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
-
-    if (scheduledDate.isBefore(now)) {
+    if (scheduledDate.isBefore(now))
       scheduledDate = scheduledDate.add(const Duration(days: 1));
-    }
 
     await _notificationsPlugin.zonedSchedule(
       id,
       'Daily Task 알림',
-      '오늘의 할 일을 확인하셨나요? 캐릭터가 기다리고 있어요!',
+      '오늘의 할 일을 확인하셨나요?',
       scheduledDate,
       const NotificationDetails(
-        android: AndroidNotificationDetails(
-          'habit_channel_id',
-          'Habit Notifications',
-          channelDescription: '습관 형성을 위한 데일리 알림',
-          importance: Importance.max,
-          priority: Priority.high,
-          playSound: false,
-          enableVibration: false,
-        ),
-      ),
+          android: AndroidNotificationDetails('habit_id', 'Habit',
+              playSound: false, enableVibration: false)),
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
@@ -76,7 +61,6 @@ void main() async {
 
 class GrowingHabitApp extends StatelessWidget {
   const GrowingHabitApp({super.key});
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -89,7 +73,6 @@ class GrowingHabitApp extends StatelessWidget {
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
-
   @override
   State<MainScreen> createState() => _MainScreenState();
 }
@@ -126,20 +109,29 @@ class _MainScreenState extends State<MainScreen> {
     await prefs.setStringList('myTasks', _myTasks);
     await prefs.setStringList('alarmTimes', _alarmTimes);
     await prefs.setString('dailyRecords', jsonEncode(_dailyRecords));
-
     await NotificationService.cancelAll();
     for (int i = 0; i < _alarmTimes.length; i++) {
-      final timeParts = _alarmTimes[i].split(':');
+      final t = _alarmTimes[i].split(':');
       NotificationService.scheduleDailyNotification(
-          i, int.parse(timeParts[0]), int.parse(timeParts[1]));
+          i, int.parse(t[0]), int.parse(t[1]));
     }
   }
 
   String _dateKey(DateTime date) => "${date.year}-${date.month}-${date.day}";
 
-  int _calculateStreak(String taskName) {
+  // 1. 수정된 연속 기록 로직: 오늘 체크 안해도 어제까지의 기록 유지
+  int _calculateCurrentStreak(String taskName) {
     int streak = 0;
-    DateTime checkDate = DateTime.now();
+    DateTime today =
+        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
+
+    // 오늘 체크했는지 확인
+    bool doneToday = _dailyRecords[_dateKey(today)]?[taskName] == true;
+
+    // 시작점을 오늘 또는 어제로 설정
+    DateTime checkDate =
+        doneToday ? today : today.subtract(const Duration(days: 1));
+
     while (true) {
       String key = _dateKey(checkDate);
       if (_dailyRecords[key] != null && _dailyRecords[key][taskName] == true) {
@@ -152,6 +144,86 @@ class _MainScreenState extends State<MainScreen> {
     return streak;
   }
 
+  // 역대 최고 연속 기록 계산
+  int _calculateBestStreak(String taskName) {
+    int maxStreak = 0;
+    int currentCount = 0;
+
+    if (_dailyRecords.isEmpty) return 0;
+
+    // 데이터가 있는 모든 날짜 키들을 가져와서 DateTime 리스트로 변환 및 정렬
+    List<DateTime> recordedDates = _dailyRecords.keys.map((key) {
+      final parts = key.split('-');
+      return DateTime(
+          int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
+    }).toList()
+      ..sort();
+
+    if (recordedDates.isEmpty) return 0;
+
+    // 기록된 첫 날부터 오늘까지 하루씩 대조하며 최고 기록 계산
+    DateTime firstDate = recordedDates.first;
+    DateTime today =
+        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
+
+    DateTime iterDate = firstDate;
+    while (iterDate.isBefore(today.add(const Duration(days: 1)))) {
+      if (_dailyRecords[_dateKey(iterDate)]?[taskName] == true) {
+        currentCount++;
+        if (currentCount > maxStreak) maxStreak = currentCount;
+      } else {
+        currentCount = 0;
+      }
+      // 다음 날로 이동
+      iterDate = iterDate.add(const Duration(days: 1));
+    }
+
+    return maxStreak;
+  }
+
+  // 2. 통계 팝업창 (스크롤 가능하게 수정)
+  void _showStatistics() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.emoji_events, color: Colors.amber),
+            SizedBox(width: 10),
+            Text("명예의 전당")
+          ],
+        ),
+        content: SizedBox(
+          // 화면 높이의 약 50%까지만 차지하도록 제한 (에러 방지)
+          width: double.maxFinite,
+          height: MediaQuery.of(context).size.height * 0.5,
+          child: _myTasks.isEmpty
+              ? const Center(child: Text("등록된 할 일이 없습니다."))
+              : ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _myTasks.length,
+                  separatorBuilder: (context, index) => const Divider(),
+                  itemBuilder: (context, index) {
+                    String task = _myTasks[index];
+                    int current = _calculateCurrentStreak(task);
+                    int best = _calculateBestStreak(task);
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(task,
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text("현재: $current일 🔥  |  최고: $best일 🏆"),
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context), child: const Text("닫기"))
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatusIcon() {
     double rate = _getCompletionRate(_selectedDate);
     int hour = DateTime.now().hour;
@@ -162,22 +234,20 @@ class _MainScreenState extends State<MainScreen> {
     if (hour >= 21 && rate < 50) {
       icon = Icons.sentiment_very_dissatisfied;
       color = Colors.red.shade900;
-      msg = "정말 화났어요! (21시 이후 50% 미만)";
+      msg = "정말 화났어요!";
     } else if (hour >= 18 && rate < 50) {
       icon = Icons.sentiment_dissatisfied;
       color = Colors.orange;
-      msg = "조금 화나요! (18시 이후 50% 미만)";
+      msg = "조금 화나요!";
     }
 
-    return Column(
-      children: [
-        Icon(icon, size: 80, color: color),
-        const SizedBox(height: 8),
-        Text(msg,
-            style: TextStyle(
-                fontWeight: FontWeight.bold, color: color, fontSize: 16)),
-      ],
-    );
+    return Column(children: [
+      Icon(icon, size: 80, color: color),
+      const SizedBox(height: 8),
+      Text(msg,
+          style: TextStyle(
+              fontWeight: FontWeight.bold, color: color, fontSize: 16)),
+    ]);
   }
 
   double _getCompletionRate(DateTime date) {
@@ -192,21 +262,18 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     if (_isLoading)
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
-
-    DateTime today =
-        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
-    DateTime selectedWithoutTime =
-        DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
-    int diffDays = today.difference(selectedWithoutTime).inDays;
-    bool isEditable = diffDays >= 0 && diffDays <= 3;
+    bool isEditable =
+        DateTime.now().difference(_selectedDate).inDays.abs() <= 3;
 
     return Scaffold(
-      // 1. 키보드가 올라올 때 메인 바디 크기가 조절되는 것을 방지
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        title: const Text("Daily Task",
+        title: const Text("Daily Habit",
             style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
+          IconButton(
+              icon: const Icon(Icons.emoji_events, color: Colors.amber),
+              onPressed: _showStatistics), // 통계 아이콘
           IconButton(
               icon: const Icon(Icons.add_circle_outline),
               onPressed: _manageTasks),
@@ -216,7 +283,6 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
       body: SingleChildScrollView(
-        // 2. 전체 레이아웃을 스크롤 가능하게 변경
         child: Column(
           children: [
             _buildSimpleCalendar(),
@@ -230,15 +296,14 @@ class _MainScreenState extends State<MainScreen> {
             ),
             const Divider(),
             ListView.builder(
-              // 3. ListView 대신 Builder와 shrinkWrap 사용
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: _myTasks.length,
               itemBuilder: (context, index) {
                 String task = _myTasks[index];
-                String key = _dateKey(_selectedDate);
-                bool isDone = _dailyRecords[key]?[task] ?? false;
-                int streak = _calculateStreak(task);
+                int streak = _calculateCurrentStreak(task);
+                bool isDone =
+                    _dailyRecords[_dateKey(_selectedDate)]?[task] ?? false;
                 return ListTile(
                   leading: Badge(
                       label: Text("$streak"),
@@ -255,6 +320,7 @@ class _MainScreenState extends State<MainScreen> {
                     onChanged: isEditable
                         ? (val) {
                             setState(() {
+                              String key = _dateKey(_selectedDate);
                               if (_dailyRecords[key] == null)
                                 _dailyRecords[key] = {};
                               _dailyRecords[key][task] = val!;
@@ -272,176 +338,151 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  // --- 알람/Task 관리 로직 (기존 유지) ---
   void _manageAlarms() {
     showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => Padding(
-        padding:
-            EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: StatefulBuilder(
-          builder: (context, setModalState) => Container(
-            padding: const EdgeInsets.all(20),
-            height: 350,
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text("알람 설정",
-                        style: TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold)),
-                    ElevatedButton(
-                      onPressed: () async {
-                        TimeOfDay? picked = await showTimePicker(
-                            context: context, initialTime: TimeOfDay.now());
-                        if (picked != null) {
-                          setState(() => _alarmTimes.add(
-                              "${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}"));
-                          await _saveData();
-                          setModalState(() {});
-                        }
-                      },
-                      child: const Text("추가"),
-                    )
-                  ],
-                ),
-                const Divider(),
-                Expanded(
-                  child: ListView(
-                    children: _alarmTimes
-                        .map((time) => ListTile(
-                              leading: const Icon(Icons.access_time),
-                              title: Text(time),
-                              trailing: IconButton(
-                                  icon: const Icon(Icons.delete_outline),
-                                  onPressed: () async {
-                                    setState(() => _alarmTimes.remove(time));
-                                    await _saveData();
-                                    setModalState(() {});
-                                  }),
-                            ))
-                        .toList(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+        context: context,
+        isScrollControlled: true,
+        builder: (context) => Padding(
+              padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: StatefulBuilder(
+                  builder: (context, setModalState) => Container(
+                        padding: const EdgeInsets.all(20),
+                        height: 350,
+                        child: Column(children: [
+                          Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text("알람 설정",
+                                    style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold)),
+                                ElevatedButton(
+                                    onPressed: () async {
+                                      TimeOfDay? p = await showTimePicker(
+                                          context: context,
+                                          initialTime: TimeOfDay.now());
+                                      if (p != null) {
+                                        setState(() => _alarmTimes.add(
+                                            "${p.hour.toString().padLeft(2, '0')}:${p.minute.toString().padLeft(2, '0')}"));
+                                        await _saveData();
+                                        setModalState(() {});
+                                      }
+                                    },
+                                    child: const Text("추가"))
+                              ]),
+                          const Divider(),
+                          Expanded(
+                              child: ListView(
+                                  children: _alarmTimes
+                                      .map((t) => ListTile(
+                                            leading:
+                                                const Icon(Icons.access_time),
+                                            title: Text(t),
+                                            trailing: IconButton(
+                                                icon: const Icon(
+                                                    Icons.delete_outline),
+                                                onPressed: () async {
+                                                  setState(() =>
+                                                      _alarmTimes.remove(t));
+                                                  await _saveData();
+                                                  setModalState(() {});
+                                                }),
+                                          ))
+                                      .toList())),
+                        ]),
+                      )),
+            ));
   }
 
   void _manageTasks() {
     TextEditingController controller = TextEditingController();
     showModalBottomSheet(
-      context: context,
-      isScrollControlled: true, // 키보드 높이만큼 시트를 올리기 위해 필요
-      builder: (context) => Padding(
-        // 4. 키보드가 올라온 만큼 하단 여백 추가
-        padding:
-            EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: StatefulBuilder(
-          builder: (context, setModalState) => Container(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text("할 일 추가/삭제",
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 10),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxHeight: MediaQuery.of(context).size.height * 0.3),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      children: _myTasks
-                          .map((t) => ListTile(
-                                title: Text(t),
-                                dense: true,
-                                trailing: IconButton(
-                                    icon: const Icon(
-                                        Icons.remove_circle_outline,
-                                        color: Colors.redAccent),
-                                    onPressed: () async {
-                                      setState(() => _myTasks.remove(t));
-                                      await _saveData();
-                                      setModalState(() {});
-                                    }),
-                              ))
-                          .toList(),
-                    ),
-                  ),
-                ),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: "새로운 할 일 입력 후 엔터",
-                    suffixIcon: Icon(Icons.keyboard_return),
-                  ),
-                  onSubmitted: (val) async {
-                    if (val.isNotEmpty) {
-                      setState(() => _myTasks.add(val));
-                      await _saveData();
-                      controller.clear();
-                      setModalState(() {});
-                    }
-                  },
-                ),
-                const SizedBox(height: 20),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+        context: context,
+        isScrollControlled: true,
+        builder: (context) => Padding(
+              padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: StatefulBuilder(
+                  builder: (context, setModalState) => Container(
+                        padding: const EdgeInsets.all(20),
+                        child:
+                            Column(mainAxisSize: MainAxisSize.min, children: [
+                          const Text("할 일 관리",
+                              style: TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.bold)),
+                          ..._myTasks.map((t) => ListTile(
+                              title: Text(t),
+                              trailing: IconButton(
+                                  icon: const Icon(Icons.remove_circle_outline),
+                                  onPressed: () async {
+                                    setState(() => _myTasks.remove(t));
+                                    await _saveData();
+                                    setModalState(() {});
+                                  }))),
+                          TextField(
+                            controller: controller,
+                            autofocus: true,
+                            decoration: const InputDecoration(
+                                hintText: "새로운 할 일 입력 후 엔터"),
+                            onSubmitted: (val) async {
+                              if (val.isNotEmpty) {
+                                setState(() => _myTasks.add(val));
+                                await _saveData();
+                                controller.clear();
+                                setModalState(() {});
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 20),
+                        ]),
+                      )),
+            ));
   }
 
   Widget _buildSimpleCalendar() {
     return Container(
-      height: 80,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: 14,
-        itemBuilder: (context, index) {
-          DateTime date = DateTime.now().subtract(Duration(days: 7 - index));
-          bool isSelected = _dateKey(date) == _dateKey(_selectedDate);
-          return GestureDetector(
-            onTap: () => setState(() => _selectedDate = date),
-            child: Container(
-              width: 55,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              decoration: BoxDecoration(
-                  color: isSelected ? Colors.indigo : Colors.grey[200],
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: isSelected
-                      ? [
-                          BoxShadow(
-                              color: Colors.indigo.withOpacity(0.3),
-                              blurRadius: 4,
-                              offset: const Offset(0, 2))
-                        ]
-                      : null),
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text("${date.day}",
-                        style: TextStyle(
-                            color: isSelected ? Colors.white : Colors.black,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16)),
-                    Text(["월", "화", "수", "목", "금", "토", "일"][date.weekday - 1],
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: isSelected ? Colors.white70 : Colors.grey)),
-                  ]),
-            ),
-          );
-        },
-      ),
-    );
+        height: 80,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          itemCount: 14,
+          itemBuilder: (context, index) {
+            DateTime date = DateTime.now().subtract(Duration(days: 7 - index));
+            bool isSelected = _dateKey(date) == _dateKey(_selectedDate);
+            return GestureDetector(
+                onTap: () => setState(() => _selectedDate = date),
+                child: Container(
+                  width: 55,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                      color: isSelected ? Colors.indigo : Colors.grey[200],
+                      borderRadius: BorderRadius.circular(12)),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text("${date.day}",
+                            style: TextStyle(
+                                color: isSelected ? Colors.white : Colors.black,
+                                fontWeight: FontWeight.bold)),
+                        Text(
+                            [
+                              "월",
+                              "화",
+                              "수",
+                              "목",
+                              "금",
+                              "토",
+                              "일"
+                            ][date.weekday - 1],
+                            style: TextStyle(
+                                fontSize: 12,
+                                color:
+                                    isSelected ? Colors.white70 : Colors.grey)),
+                      ]),
+                ));
+          },
+        ));
   }
 }
